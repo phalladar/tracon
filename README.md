@@ -43,7 +43,26 @@ You need Claude Code 2.1.316 or later. For the Python core, also install tracon
 each agent's detail line and tracon's own nudge text in the snapshot. Without
 tracon, the mod assesses on its own.
 
-From this folder:
+At the prompt of a terminal session:
+
+```
+/plugin install tracon --marketplace phalladar/tracon-mod
+```
+
+Answer `y` to add the marketplace, then pick a scope (user is first). From a shell:
+
+```sh
+claude plugin install tracon --marketplace phalladar/tracon-mod
+```
+
+In the Desktop app, where `/plugin` doesn't run: click + next to the prompt box, then
+Plugins, Add marketplace with `phalladar/tracon-mod`, then Add plugin.
+
+The repository is private, so installing needs read access to it on GitHub and a git
+credential for github.com on your machine (an SSH key, or `gh auth login` then
+`gh auth setup-git`).
+
+To work on the mod from a clone instead:
 
 ```sh
 claude plugin marketplace add .
