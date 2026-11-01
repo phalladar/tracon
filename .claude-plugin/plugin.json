@@ -1,0 +1,53 @@
+{
+  "name": "tracon",
+  "version": "0.1.0",
+  "description": "Air traffic control for parallel subagents: a live pane of this session's agents, their state and flags, for Claude Code.",
+  "author": { "name": "Josh Auriemma" },
+  "license": "MIT",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "engine": {
+      "type": "string",
+      "title": "Assessment engine",
+      "description": "auto: the tracon CLI when it answers, else the mod's own port. python: the CLI only. native: the mod only.",
+      "default": "auto",
+      "options": ["auto", "python", "native"]
+    },
+    "traconCommand": {
+      "type": "string",
+      "title": "tracon command",
+      "description": "The tracon executable the mod runs (on PATH, or a full path).",
+      "default": "tracon"
+    },
+    "judge": {
+      "type": "boolean",
+      "title": "Judge",
+      "description": "Ask a small model now and then whether each active agent is on track (billed to this session).",
+      "default": true
+    },
+    "judgeModel": {
+      "type": "string",
+      "title": "Judge model",
+      "description": "Model alias or id for the judge.",
+      "default": "haiku"
+    },
+    "judgeBudgetUsd": {
+      "type": "number",
+      "title": "Judge budget (USD per session)",
+      "description": "The judge stops once its calls reach this estimated cost.",
+      "default": 1
+    },
+    "toasts": {
+      "type": "boolean",
+      "title": "Toasts",
+      "description": "A toast when an agent turns bad (BLOCKED, IDLE, STALLED, LOOP, ...).",
+      "default": true
+    },
+    "autoOpen": {
+      "type": "boolean",
+      "title": "Open the pane by itself",
+      "description": "Open the tracon pane when the first subagent appears.",
+      "default": true
+    }
+  }
+}
