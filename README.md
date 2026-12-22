@@ -12,18 +12,38 @@ now, and what the judge makes of it.
 
 ## What you get
 
-- **A pane** (`/tracon`, or it opens by itself when the first subagent starts).
-  Rows sort most urgent first. Click a row to expand it and see every flag, the
-  judge's verdict, and three buttons:
-  - **View transcript** switches the main view to that agent.
-  - **Nudge lead** sends the lead a note about the agent: its state, flags and
-    suggested next steps (the same text as tracon's `n`). It is sent only when
-    you press it, and a toast confirms it.
-  - **Dismiss concern** clears a drifting or stuck verdict, so the judge is told
-    it is settled.
-- **A band above the prompt** while any agent is still active:
-  `tracon · 4 agents · ⛔ 1 · ● 3 · ⛔ #15 BLOCKED`. Its **Hide** button puts it away.
-- **A toast** when an agent turns bad.
+`/tracon` opens the pane. Rows that need you come first. Both layouts show the same facts:
+state, what the agent is doing now, flags, the judge's verdict, context, edits and commits.
+**View** switches the main view to that agent. **Nudge lead** sends the lead a note about the
+agent: its state, flags and suggested next steps. It is sent only when you press it. **Dismiss
+concern** clears a drifting or stuck verdict, so the judge is told it is settled.
+
+**In the Desktop app** the mod stays quiet until something is wrong:
+
+- The pane opens by itself only when an agent needs you, and not again in that session once you
+  have closed it. While it is closed, a line above the prompt names the problem.
+- The app's own Background tasks rows carry the state and flags worth a look, such as
+  `⚑ LOOP · Speed up the ant tick`. A healthy agent's row is left alone.
+- Each agent is a card. Click it for the brief, what was said, and its tool calls folded into
+  one line per stretch of work. Finished agents fold into **Done (4)**.
+- There are no toasts about agents.
+
+**In the terminal** the pane opens at the first subagent, a band above the prompt counts the
+agents while any is active, and a toast says when one turns bad.
+
+## What the states and flags mean here
+
+The engine tells the mod things a transcript can't, so it is stricter than the Python core:
+
+| | |
+| --- | --- |
+| BLOCKED | A call that hasn't been let through: for 10 s while a permission prompt is up, else for 45 s. A call that is running is never blocked, however long it takes, also when auto mode's classifier was asked about it. |
+| IDLE | Silent with nothing running and no model reply on its way. A long think is WORKING, until 20 minutes pass without a reply. |
+| LOOP | The same call with the same result three times and no edit between. Waiting and watching (`sleep`, `Monitor`, a poll) don't count, nor does a repeat whose result changed. |
+| CTX | Goes by the model's own window: a warning at 70%, bad at 85%. |
+| OUTSIDE | Edited the main checkout from a worktree. Another worktree, files git ignores and refused edits don't count. |
+
+The other flags mean what they do in [tracon](https://github.com/phalladar/tracon#readme).
 
 ## How it assesses
 
@@ -31,14 +51,14 @@ now, and what the judge makes of it.
 | --- | --- | --- |
 | 1 | Every 5 s the mod runs `tracon --once --json --no-judge --session <this session>` and draws the snapshot. The Python core keeps its process probes, orphan detection and branch checks. | `hooks/python.ts` |
 | 2 | The mod records each subagent's tool calls, permission asks, steps, context size and turn ends straight from the engine, so the activity line is live. The judge runs through the session's own client (`$.model.complete`), not `claude -p`. | `hooks/feed.ts`, `hooks/judge.ts` |
-| 3 | If tracon isn't installed or doesn't answer, the mod's TypeScript port of `signals`, `lane` and `advice` assesses that feed itself. It uses the engine's own agent status and its permission "ask", and a `git` probe for branch and base. | `hooks/signals.ts`, `hooks/lane.ts`, `hooks/advice.ts` |
+| 3 | The mod's TypeScript port of `signals`, `lane` and `advice` assesses that feed. Where it heard the agent, its state and its LOOP, CTX and OUTSIDE stand; the Python core adds what only a process probe can see (ORPHANED, a shell still running) and its other flags. Without tracon the mod does it all, with a `git` probe for branch and base. | `hooks/signals.ts`, `hooks/lane.ts`, `hooks/advice.ts` |
 
-The pane's second line says which engine produced the rows. Each expanded row
-says it too.
+When the `tracon` command doesn't answer, the pane says so in a few words, and `/tracon`
+replies with the reason. The mod then asks it less and less often, up to every 5 minutes.
 
 ## Install
 
-You need Claude Code 2.1.316 or later. For the Python core, also install tracon
+You need Claude Code 2.1.339 or later (the oldest version this one was tested on). For the Python core, also install tracon
 (`uv tool install tracon`). Any 0.3 release works. Releases after 0.3.0 also put
 each agent's detail line and tracon's own nudge text in the snapshot. Without
 tracon, the mod assesses on its own.
@@ -81,13 +101,13 @@ Set them in `/config` under tracon, or in `settings.json` under `pluginConfigs.t
 
 | Option | Default | |
 | --- | --- | --- |
-| `engine` | `auto` | `auto`: tracon when it answers, else the mod's port. `python`: tracon only. `native`: the mod only. |
+| `engine` | `auto` | `auto`: both, as above. `python`: tracon's word stands wherever it answers. `native`: the mod only. |
 | `traconCommand` | `tracon` | The executable to run. |
 | `judge` | `true` | The judge's check on active agents. |
 | `judgeModel` | `haiku` | |
 | `judgeBudgetUsd` | `1` | Estimated spend per session, after which the judge stops. |
-| `toasts` | `true` | |
-| `autoOpen` | `true` | Open the pane when the first subagent appears. |
+| `toasts` | `true` | A toast when an agent turns bad. Terminal only. |
+| `autoOpen` | `true` | Open the pane by itself: in the terminal at the first subagent, in the Desktop app when an agent needs you. |
 
 The judge keeps tracon's guardrails. It checks an agent only after 5 new tool
 calls and at most every 3 minutes, stops at the budget, and skips finished
@@ -98,6 +118,8 @@ agents.
 - It watches the session it runs in. To pick another session, use tracon's own TUI.
 - An agent that started before the mod loaded has no brief or early history in
   the mod's feed. The Python core still reads its transcript.
+- In the Desktop app, whatever takes the pane away counts as you closing it, so it won't open by
+  itself again until the mod reloads. The line above the prompt still names the problem.
 - Workflow agents carry ids that the engine's agent list doesn't name.
 - The mod API is early access and changes between releases.
 

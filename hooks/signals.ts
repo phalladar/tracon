@@ -1,27 +1,35 @@
 // Phase 3: a port of tracon/signals.py over the mod's own feed. Pure: no `$`,
 // no clock; `now` is epoch ms. Where the engine knows better than a
-// transcript does (its own agent status, the permission check's "ask"), this
-// uses that; where tracon needs a process probe (orphans, a hung test's
-// file activity) it leaves the call to the Python core.
+// transcript does (its own agent status, whether a call was let through,
+// whether a model reply is on its way), this uses that; where tracon needs a
+// process probe (orphans, a hung test's file activity) it leaves the call to
+// the Python core.
+//
+// An alarm that is usually wrong teaches people to ignore all of them, so each
+// one here needs evidence that nothing is moving, not only that time passed.
 
 import type { AgentFeed, Ev, Feed, Flag, StateSeverity } from '../types'
 import { EDIT_TOOLS, HANDBACK_TOOLS, INSTANT_TOOLS, isBaseMerge, isCommit, pending, rel } from './feed'
 
 export type Thresholds = {
-  /** an ask still open after this is waiting on a person */
+  /** a call held by the permission check this long, with a prompt on screen, waits on a person */
   askedS: number
-  /** an instant tool still pending after this is waiting on approval */
+  /** a held call, or an instant tool that never started, with no prompt reported: probably waiting */
   blockedS: number
   /** no activity and nothing running */
   idleS: number
-  /** a shell call running this long with no result */
+  /** a shell call running this long with no result, or a model reply this long in coming */
   stallS: number
   loopN: number
   loopWindow: number
   errorStreak: number
   uncommittedS: number
+  /** tokens; used when the model's context window is unknown */
   ctxWarn: number
   ctxBad: number
+  /** shares of the model's context window */
+  ctxWarnShare: number
+  ctxBadShare: number
 }
 
 export const THRESHOLDS: Thresholds = {
@@ -35,6 +43,8 @@ export const THRESHOLDS: Thresholds = {
   uncommittedS: 45 * 60,
   ctxWarn: 300_000,
   ctxBad: 450_000,
+  ctxWarnShare: 0.7,
+  ctxBadShare: 0.85,
 }
 
 /** Ordered most to least urgent; rows sort by this. */
@@ -54,7 +64,13 @@ export const STATES: Record<string, [StateSeverity, string]> = {
 export const STATE_ORDER = Object.keys(STATES)
 
 /** What a git probe of the agent's worktree found (live only). */
-export type Probe = { branch?: string; ownBranch?: string; behind?: number }
+export type Probe = {
+  branch?: string
+  ownBranch?: string
+  behind?: number
+  /** of the files it edited outside its worktree, those git ignores: scratch, not the checkout */
+  ignored?: readonly string[]
+}
 
 export type Status = {
   state: string
@@ -121,6 +137,19 @@ export function projectRoot(worktree: string): string {
   return i >= 0 ? worktree.slice(0, i) : worktree.split('/').slice(0, -1).join('/')
 }
 
+/** Files a worktree agent edited in the main checkout itself: not another worktree's, and not an edit that was refused. */
+export function editsOutside(a: AgentFeed): string[] {
+  if (!a.worktree) return []
+  const root = a.worktree.replace(/\/+$/, '')
+  const proj = projectRoot(root) + '/'
+  const failed = new Set(a.events.filter(e => e.kind === 'tool_result' && e.isError).map(e => e.id))
+  const paths = a.events
+    .filter(e => e.kind === 'tool_use' && !failed.has(e.id) && !!e.tool && EDIT_TOOLS.has(e.tool) && !!e.path?.startsWith(proj))
+    .map(e => e.path!)
+    .filter(p => !p.startsWith(root + '/') && !p.startsWith(proj + '.claude/worktrees/'))
+  return [...new Set(paths)].sort()
+}
+
 const finalText = (events: readonly Ev[]): string => {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!
@@ -133,7 +162,7 @@ const finalText = (events: readonly Ev[]): string => {
 const lastHandback = (events: readonly Ev[]): Ev | undefined =>
   events.findLast(e => e.kind === 'tool_use' && !!e.tool && HANDBACK_TOOLS.has(e.tool))
 
-function state(a: AgentFeed, events: readonly Ev[], now: number, th: Thresholds): [string, string] {
+function state(a: AgentFeed, events: readonly Ev[], now: number, th: Thresholds, promptUp: boolean): [string, string] {
   const last = events[events.length - 1]!
   const age = (now - last.t) / 1000
 
@@ -150,14 +179,18 @@ function state(a: AgentFeed, events: readonly Ev[], now: number, th: Thresholds)
     return ['DONE', handback.summary]
   }
 
-  const open = pending(events)
-  if (open) {
-    const pAge = (now - open.t) / 1000
+  const calls = pending(a)
+  if (calls.length) {
+    const ageOf = (e: Ev): number => (now - e.t) / 1000
+    // "ask" alone is no sign of a person: auto mode's classifier answers most of
+    // them. A call that has started was let through, however long it then takes.
+    const held = calls.find(e => e.asked && !e.ran && ageOf(e) > (promptUp ? th.askedS : th.blockedS))
+    if (held) return ['BLOCKED', `awaiting approval ${dur(ageOf(held))} — ${held.tool}: ${held.summary}`]
+    const stuck = calls.find(e => !e.ran && !!e.tool && INSTANT_TOOLS.has(e.tool) && ageOf(e) > th.blockedS)
+    if (stuck) return ['BLOCKED', `awaiting approval? open ${dur(ageOf(stuck))} — ${stuck.tool}: ${stuck.summary}`]
+    const open = calls[0]!
+    const pAge = ageOf(open)
     const what = `${open.tool}: ${open.summary}`
-    if (open.asked && pAge > th.askedS) return ['BLOCKED', `awaiting approval ${dur(pAge)} — ${what}`]
-    if (open.tool && INSTANT_TOOLS.has(open.tool) && pAge > th.blockedS) {
-      return ['BLOCKED', `awaiting approval? open ${dur(pAge)} — ${what}`]
-    }
     if ((open.tool === 'Bash' || open.tool === 'PowerShell') && pAge > th.stallS) {
       return ['STALLED', `running ${dur(pAge)} with no result — ${what}`]
     }
@@ -168,12 +201,19 @@ function state(a: AgentFeed, events: readonly Ev[], now: number, th: Thresholds)
     return ['DONE', finalText(events) || last.summary]
   }
 
-  if (age > th.idleS) return ['IDLE', `silent ${dur(age)} with nothing running`]
+  if (a.stepAt !== undefined) {
+    // The model is writing its next step: quiet, not idle. Long ones are common.
+    const sAge = (now - a.stepAt) / 1000
+    if (sAge > th.stallS) return ['IDLE', `no reply from the model for ${dur(sAge)}`]
+    if (sAge > 60) return ['WORKING', `thinking for ${dur(sAge)}`]
+  } else if (age > th.idleS) return ['IDLE', `silent ${dur(age)} with nothing running`]
   const call = events.findLast(e => e.kind === 'tool_use')
   return ['WORKING', call ? `${call.tool}: ${call.summary}` : last.summary]
 }
 
-function loop(uses: readonly Ev[], n: number): [string, number] | undefined {
+/** The call repeated most with the same answer and no edit between: going round, not waiting or watching. */
+function loop(uses: readonly Ev[], results: readonly Ev[], n: number): [string, number] | undefined {
+  const sigs = new Map(results.map(r => [r.id, r.sig]))
   const counts = new Map<string, number>()
   let worst: [string, number] | undefined
   for (const e of uses) {
@@ -182,12 +222,19 @@ function loop(uses: readonly Ev[], n: number): [string, number] | undefined {
       worst = undefined
       continue
     }
-    if (!e.key) continue
-    const c = (counts.get(e.key) ?? 0) + 1
-    counts.set(e.key, c)
+    if (!e.key || e.poll || !sigs.has(e.id)) continue
+    const k = `${e.key}\n${sigs.get(e.id) ?? ''}`
+    const c = (counts.get(k) ?? 0) + 1
+    counts.set(k, c)
     if (c >= n && (!worst || c > worst[1])) worst = [e.summary, c]
   }
   return worst
+}
+
+/** How full the context is: a share of the model's own window, or the fixed marks when that is unknown. */
+export function ctxLevel(ctx: number, max: number | undefined, th: Thresholds = THRESHOLDS): 'ok' | 'warn' | 'bad' {
+  const [warn, bad] = max ? [max * th.ctxWarnShare, max * th.ctxBadShare] : [th.ctxWarn, th.ctxBad]
+  return ctx >= bad ? 'bad' : ctx >= warn ? 'warn' : 'ok'
 }
 
 function flags(st: Status, a: AgentFeed, feed: Feed, events: readonly Ev[], now: number, th: Thresholds, probe?: Probe): Flag[] {
@@ -195,26 +242,16 @@ function flags(st: Status, a: AgentFeed, feed: Feed, events: readonly Ev[], now:
   const uses = events.filter(e => e.kind === 'tool_use')
   const results = events.filter(e => e.kind === 'tool_result')
 
-  const l = loop(uses.slice(-th.loopWindow), th.loopN)
-  if (l && !st.finished) out.push({ code: 'LOOP', severity: 'bad', detail: `${l[1]}× with no edit between: ${l[0].slice(0, 120)}` })
+  const l = loop(uses.slice(-th.loopWindow), results, th.loopN)
+  if (l && !st.finished) out.push({ code: 'LOOP', severity: 'bad', detail: `${l[1]}× with the same result and no edit between: ${l[0].slice(0, 120)}` })
 
   let streak = 0
   for (let i = results.length - 1; i >= 0 && results[i]!.isError; i--) streak++
   if (streak >= th.errorStreak && !st.finished) out.push({ code: 'ERRORS', severity: 'warn', detail: `last ${streak} tool calls failed` })
 
-  if (a.worktree) {
-    const root = a.worktree.replace(/\/+$/, '')
-    const proj = projectRoot(root)
-    const outside = [
-      ...new Set(
-        uses
-          .filter(e => e.tool && EDIT_TOOLS.has(e.tool) && e.path?.startsWith(proj + '/') && !e.path.startsWith(root + '/'))
-          .map(e => e.path!),
-      ),
-    ].sort()
-    if (outside.length) {
-      out.push({ code: 'OUTSIDE', severity: 'bad', detail: `edited the main checkout, not its worktree: ${outside.slice(0, 3).join(', ')}` })
-    }
+  const outside = editsOutside(a).filter(p => !probe?.ignored?.includes(p))
+  if (outside.length) {
+    out.push({ code: 'OUTSIDE', severity: 'bad', detail: `edited the main checkout, not its worktree: ${outside.slice(0, 3).join(', ')}` })
   }
 
   if (st.offBrief.length) {
@@ -249,8 +286,11 @@ function flags(st: Status, a: AgentFeed, feed: Feed, events: readonly Ev[], now:
     if (unc > th.uncommittedS) out.push({ code: 'UNCOMMITTED', severity: 'warn', detail: `edits uncommitted for ${dur(unc)}` })
   }
 
-  if (a.ctx >= th.ctxBad) out.push({ code: 'CTX', severity: 'bad', detail: `context at ${Math.floor(a.ctx / 1000)}k tokens` })
-  else if (a.ctx >= th.ctxWarn) out.push({ code: 'CTX', severity: 'warn', detail: `context at ${Math.floor(a.ctx / 1000)}k tokens` })
+  const ctx = ctxLevel(a.ctx, a.ctxMax, th)
+  if (ctx !== 'ok') {
+    const of = a.ctxMax ? ` of ${Math.floor(a.ctxMax / 1000)}k` : ''
+    out.push({ code: 'CTX', severity: ctx, detail: `context at ${Math.floor(a.ctx / 1000)}k${of} tokens` })
+  }
 
   const bg = uses.filter(e => e.background)
   if (bg.length) {
@@ -317,7 +357,7 @@ export function assess(a: AgentFeed, feed: Feed, now: number, th: Thresholds = T
   st.edits = seen.map(p => rel(p, root))
   st.offBrief = root && mentioned.size ? seen.filter(p => p.startsWith(root + '/')).map(p => rel(p, root)).filter(r => !onBrief(r, mentioned)) : []
 
-  const [s, detail] = state(a, events, now, th)
+  const [s, detail] = state(a, events, now, th, feed.promptUp === true)
   st.state = s
   st.detail = detail
   ;[st.severity, st.icon] = STATES[s]!

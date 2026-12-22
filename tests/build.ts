@@ -2,7 +2,7 @@
 // from T0, and each call returns the builder so a test reads as a story.
 
 import type { AgentFeed, Feed } from '../types'
-import { emptyFeed, newAgent, push, toolResult, toolUse } from '../hooks/feed'
+import { emptyFeed, markAsked, markRan, newAgent, push, toolResult, toolUse } from '../hooks/feed'
 
 export const T0 = 1_800_000_000_000
 export const at = (s: number) => T0 + s * 1000
@@ -14,10 +14,20 @@ export class Agent {
   constructor(id = 'a1', init: Partial<AgentFeed> = {}) {
     this.feed = newAgent(id, T0, { description: '#7 Fix the parser', brief: 'Fix src/parser.ts. Run tests in the foreground.', ...init })
   }
-  call(s: number, tool: string, input: Record<string, unknown>, result?: { s: number; isError?: boolean; text?: string; deny?: string }) {
+  call(s: number, tool: string, input: Record<string, unknown>, result?: { s: number; isError?: boolean; text?: string; deny?: string; result?: unknown }) {
     const id = `t${++this.n}`
     push(this.feed, toolUse(at(s), tool, id, input, this.feed.worktree))
-    if (result) push(this.feed, toolResult(at(result.s), id, result))
+    if (result) push(this.feed, toolResult(at(result.s), id, result, tool))
+    return this
+  }
+  /** The permission check asked about the last call. */
+  asked() {
+    markAsked(this.feed, `t${this.n}`)
+    return this
+  }
+  /** The last call was let through and started. */
+  ran() {
+    markRan(this.feed, `t${this.n}`)
     return this
   }
   ok(s: number, tool: string, input: Record<string, unknown>) {

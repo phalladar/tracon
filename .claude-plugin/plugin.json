@@ -9,7 +9,7 @@
     "engine": {
       "type": "string",
       "title": "Assessment engine",
-      "description": "auto: the tracon CLI when it answers, else the mod's own port. python: the CLI only. native: the mod only.",
+      "description": "auto: the mod's own checks plus the tracon CLI's process probes when it answers. python: the CLI's word stands wherever it answers. native: the mod only.",
       "default": "auto",
       "options": ["auto", "python", "native"]
     },
@@ -40,13 +40,13 @@
     "toasts": {
       "type": "boolean",
       "title": "Toasts",
-      "description": "A toast when an agent turns bad (BLOCKED, IDLE, STALLED, LOOP, ...).",
+      "description": "In the terminal, a toast when an agent turns bad (BLOCKED, IDLE, STALLED, LOOP, ...).",
       "default": true
     },
     "autoOpen": {
       "type": "boolean",
       "title": "Open the pane by itself",
-      "description": "Open the tracon pane when the first subagent appears.",
+      "description": "In the terminal, open the pane at the first subagent. In the Desktop app, open it when an agent needs you.",
       "default": true
     }
   }

@@ -1,13 +1,14 @@
-// Everything about the lane at one moment: one row per agent. Rows come from
-// the Python core's snapshot when it answers (Phase 1) and from the mod's own
-// port otherwise (Phase 3); the live activity line and the judge (Phase 2) are
-// the mod's either way. Pure.
+// Everything about the lane at one moment: one row per agent. The mod's own
+// port assesses an agent whose events it has seen, because the engine tells it
+// what a transcript can't (a call was let through, a reply is on its way). The
+// Python core's snapshot adds what only a process probe finds, and stands
+// alone for an agent the mod never heard. Pure.
 
 import type { AgentFeed, Feed, Flag, JudgeBook, Lane, PySnapshot, Row, StateSeverity } from '../types'
 import { compose } from './advice'
-import { EDIT_TOOLS, activityKind, rel } from './feed'
+import { EDIT_TOOLS, activityKind, oneLine, pending, rel } from './feed'
 import { isDismissed, latest } from './judge'
-import { STATES, assess, compareRows, projectRoot, type Probe, type Thresholds, THRESHOLDS } from './signals'
+import { STATES, assess, compareRows, dur, projectRoot, type Probe, type Status, type Thresholds, THRESHOLDS } from './signals'
 
 export const JUDGE_FLAGS: Record<string, [string, 'warn' | 'bad']> = { drifting: ['DRIFT', 'warn'], stuck: ['STUCK', 'bad'] }
 
@@ -67,17 +68,66 @@ export function collisions(feed: Feed, finished: ReadonlyMap<string, boolean>, n
   return out
 }
 
+/** Flags the mod calls better than a transcript reader can: it sees results, context windows and where an agent really works. */
+const NATIVE_FLAGS = new Set(['LOOP', 'CTX', 'OUTSIDE'])
+/** Flags that stay worth acting on once the agent has finished. */
+const LEFTOVERS = new Set(['OUTSIDE', 'ORPHAN'])
+
+/** Which engine's state stands. The Python core's only where its process probe decides. */
+function pythonDecides(py: string, native: string): boolean {
+  if (py === 'ORPHANED') return true
+  const byProbe = (s: string): boolean => s === 'RUNNING' || s === 'STALLED'
+  return byProbe(py) && byProbe(native)
+}
+
+function mergeFlags(py: readonly Flag[], native: readonly Flag[], done: boolean): Flag[] {
+  const out = [...native.filter(f => NATIVE_FLAGS.has(f.code)), ...py.filter(f => !NATIVE_FLAGS.has(f.code))].map(f => ({ ...f }))
+  if (done) for (const f of out) if (!LEFTOVERS.has(f.code)) f.severity = 'info'
+  return out
+}
+
+const sentence = (s: string): string => (s ? s[0]!.toUpperCase() + s.slice(1) : s)
+
+/** What it is doing, or what is wrong, in words a person reads at a glance: no tool names, no command lines. */
+export function headline(state: string, detail: string, a: AgentFeed | undefined, now: number): string {
+  const open = a ? pending(a) : []
+  const call = open.find(e => !e.ran && e.asked) ?? open[0]
+  const what = call?.label ?? call?.summary ?? ''
+  const age = call ? dur((now - call.t) / 1000) : ''
+  if (state === 'BLOCKED' && call) return `Waiting ${age} for approval: ${what}`
+  if (state === 'STALLED' && call) return `Running ${age} with no result: ${what}`
+  if (state === 'WAITING') return 'Waiting on background work it launched'
+  if (state === 'STARTING') return 'Starting up'
+  if (state === 'RUNNING' || state === 'WORKING') {
+    const last = a?.events.findLast(e => e.kind === 'tool_use')
+    const doing = a?.doing || what || last?.label || last?.summary
+    if (doing) return oneLine(doing, 200)
+  }
+  return sentence(detail)
+}
+
+/** The words put before the agent's row in the app's own list; empty when there is nothing to say. */
+export function badge(r: Row): string {
+  if (r.severity === 'done') return ''
+  const loud = r.flags.filter(f => f.severity !== 'info').map(f => f.code)
+  return [r.severity === 'bad' ? `${r.icon} ${r.state}` : '', loud.length ? `⚑ ${loud.join(' ')}` : ''].filter(Boolean).join(' ')
+}
+
 export type LaneInput = {
   feed: Feed
   py: PySnapshot | null
+  /** `engine: python`: the core's row stands wherever it has one */
+  isPyFinal?: boolean
   book: JudgeBook
   now: number
   th?: Thresholds
   probes?: Record<string, Probe>
   note?: string
+  /** the judge's budget; absent with the judge off */
+  budget?: number
 }
 
-export function buildLane({ feed, py, book, now, th = THRESHOLDS, probes = {}, note }: LaneInput): Lane {
+export function buildLane({ feed, py, isPyFinal = false, book, now, th = THRESHOLDS, probes = {}, note, budget }: LaneInput): Lane {
   const native = new Map(Object.values(feed.agents).map(a => [a.id, assess(a, feed, now, th, probes[a.id])]))
   const finished = new Map([...native].map(([id, s]) => [id, s.finished]))
   const collide = collisions(feed, finished, now)
@@ -88,35 +138,54 @@ export function buildLane({ feed, py, book, now, th = THRESHOLDS, probes = {}, n
     const a = feed.agents[id]
     const p = pyRows.get(id)
     const n = native.get(id)
+    const first = a?.events[0]
+    const facts = {
+      runS: first ? ((n?.finished ? a!.events[a!.events.length - 1]!.t : now) - first.t) / 1000 : 0,
+      model: a?.model ?? '',
+      ctx: a?.ctx ?? 0,
+      ...(a?.ctxMax ? { ctxMax: a.ctxMax } : {}),
+      edits: n?.edits.length ?? 0,
+      commits: n?.commits ?? 0,
+      now: '',
+      needsYou: false,
+    }
+    const own = a !== undefined && a.events.length > 0
     let row: Row
-    if (p) {
+    if (p && (!own || isPyFinal || pythonDecides(p.state, n!.state))) {
       const [sev, icon] = STATES[p.state] ?? [p.severity, '?']
+      const severity = (p.severity ?? sev) as StateSeverity
       row = {
+        ...facts,
         id,
         description: p.description,
         state: p.state,
-        severity: (p.severity ?? sev) as StateSeverity,
+        severity,
         icon: p.icon ?? icon,
         detail: p.detail ?? '',
-        flags: [...p.flags],
+        flags: own && !isPyFinal ? mergeFlags(p.flags, n!.flags, severity === 'done') : p.flags.map(f => ({ ...f })),
         quietS: p.quiet_s,
         source: 'tracon',
-        nudge: p.nudge ?? '',
+        nudge: '',
       }
     } else {
+      const st: Status = n!
       row = {
+        ...facts,
         id,
         description: a!.description,
-        state: n!.state,
-        severity: n!.severity,
-        icon: n!.icon,
-        detail: n!.detail,
-        flags: [...n!.flags, ...(collide.has(id) ? [collide.get(id)!] : [])],
-        quietS: n!.quietS,
-        source: 'native',
+        state: st.state,
+        severity: st.severity,
+        icon: st.icon,
+        detail: st.detail,
+        flags: p ? mergeFlags(p.flags, st.flags, st.finished) : [...st.flags, ...(collide.has(id) ? [collide.get(id)!] : [])],
+        quietS: st.quietS,
+        source: p ? 'tracon' : 'native',
         nudge: '',
       }
     }
+    // The core's own nudge text, as long as it still says what the row says.
+    const codes = (fs: readonly Flag[]): string => fs.map(f => f.code).sort().join()
+    if (p?.nudge && p.state === row.state && codes(p.flags) === codes(row.flags)) row.nudge = p.nudge
 
     const lastUse = a?.events.findLast(e => e.kind === 'tool_use')
     if (lastUse) row.activity = { kind: activityKind(lastUse.tool), text: `${lastUse.tool}: ${lastUse.summary}` }
@@ -132,6 +201,8 @@ export function buildLane({ feed, py, book, now, th = THRESHOLDS, probes = {}, n
         judged = true
       }
     }
+    row.now = headline(row.state, row.detail, a, now)
+    row.needsYou = row.severity === 'bad' || (row.severity !== 'done' && row.flags.some(f => f.severity === 'bad'))
     if (!row.nudge || judged) {
       row.nudge = compose(
         { ...row, judge: row.judge && { verdict: row.judge.verdict, concern: row.judge.concern, dismissed: row.judge.dismissed } },
@@ -140,7 +211,7 @@ export function buildLane({ feed, py, book, now, th = THRESHOLDS, probes = {}, n
     }
     return row
   })
-  rows.sort(compareRows)
+  rows.sort((x, y) => Number(y.needsYou) - Number(x.needsYou) || compareRows(x, y))
 
   return {
     lane: py?.lane ?? '',
@@ -148,6 +219,7 @@ export function buildLane({ feed, py, book, now, th = THRESHOLDS, probes = {}, n
     rows,
     engine: py ? 'tracon' : 'native',
     ...(note ? { note } : {}),
+    ...(budget !== undefined ? { judge: { spent: book.spent, budget } } : {}),
   }
 }
 

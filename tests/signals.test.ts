@@ -1,7 +1,8 @@
 import { expect, test } from 'claude-code/testing'
 
-import { markAsked } from '../hooks/feed'
+import { resume } from '../hooks/feed'
 import { assess, briefWantsForeground } from '../hooks/signals'
+import type { Feed } from '../types'
 import { Agent, WT, at, lane } from './build'
 
 const codes = (st: ReturnType<typeof assess>) => st.flags.map(f => f.code)
@@ -11,19 +12,57 @@ test('a fresh agent with no events is STARTING', async () => {
   expect(assess(a.feed, lane(a), at(5)).state).toBe('STARTING')
 })
 
-test('an open call the permission check asked about is BLOCKED', async () => {
-  const a = new Agent().open(10, 'Bash', { command: 'npm publish' })
-  markAsked(a.feed, 't1')
-  expect(assess(a.feed, lane(a), at(15)).state).toBe('RUNNING')
-  const st = assess(a.feed, lane(a), at(40))
+test('a call held while a permission prompt is up is BLOCKED', async () => {
+  const a = new Agent().open(10, 'Bash', { command: 'npm publish' }).asked()
+  const feed = { ...lane(a), promptUp: true }
+  expect(assess(a.feed, feed, at(15)).state).toBe('RUNNING')
+  const st = assess(a.feed, feed, at(25))
   expect(st.state).toBe('BLOCKED')
   expect(st.detail).toMatch(/awaiting approval/)
 })
 
-test('an instant tool open past the threshold is BLOCKED even without an ask', async () => {
+test('an ask with no prompt reported is the classifier at first, a person only after a while', async () => {
+  const a = new Agent().open(10, 'Bash', { command: 'npm publish' }).asked()
+  expect(assess(a.feed, lane(a), at(40)).state).toBe('RUNNING')
+  expect(assess(a.feed, lane(a), at(60)).state).toBe('BLOCKED')
+})
+
+test('a call that was asked about and let through is RUNNING, however long it takes', async () => {
+  const a = new Agent().open(10, 'Bash', { command: 'sleep 25; wc -l python.ts' }).asked().ran()
+  expect(assess(a.feed, { ...lane(a), promptUp: true }, at(35)).state).toBe('RUNNING')
+  expect(assess(a.feed, lane(a), at(300)).state).toBe('RUNNING')
+})
+
+test('a second call held beside one that runs is still BLOCKED', async () => {
+  const a = new Agent().open(10, 'Bash', { command: 'npm test' }).ran().open(11, 'Bash', { command: 'npm publish' }).asked()
+  expect(assess(a.feed, { ...lane(a), promptUp: true }, at(30))).toMatchObject({ state: 'BLOCKED', detail: expect.stringMatching(/npm publish/) })
+})
+
+test('an instant tool that never started is BLOCKED past the threshold; a slow one that did is not', async () => {
   const a = new Agent().open(10, 'Read', { file_path: `${WT}/src/parser.ts` })
   expect(assess(a.feed, lane(a), at(30)).state).toBe('RUNNING')
   expect(assess(a.feed, lane(a), at(60)).state).toBe('BLOCKED')
+  a.ran()
+  expect(assess(a.feed, lane(a), at(120)).state).toBe('RUNNING')
+})
+
+test('a call left open from before the latest step was lost, not held', async () => {
+  const a = new Agent().open(10, 'Bash', { command: 'npm publish' }).asked().set({ lastStepAt: at(30) }).bash(31, 'ls')
+  expect(assess(a.feed, lane(a), at(90)).state).toBe('WORKING')
+})
+
+test('a feed an earlier version stored holds nothing after a reload', async () => {
+  // Written before the mod knew which calls had started: asked, no `ran`, and the results never came.
+  const lost = new Agent('a1').open(10, 'Bash', { command: 'sleep 25' }).asked().bash(100, 'ls')
+  const running = new Agent('a2').bash(10, 'ls').open(100, 'Bash', { command: 'npm test' }).asked()
+  const stored: Feed = JSON.parse(JSON.stringify(lane(lost, running)))
+  expect(assess(stored.agents.a2!, stored, at(200)).state).toBe('BLOCKED') // what the user would see
+  const feed = resume(Object.freeze(stored))
+  expect(assess(feed.agents.a1!, feed, at(200)).state).toBe('WORKING')
+  expect(assess(feed.agents.a2!, feed, at(200)).state).toBe('RUNNING')
+  // Its result went to the old module; the next step shows it is over.
+  feed.agents.a2!.lastStepAt = at(210)
+  expect(assess(feed.agents.a2!, feed, at(220)).state).toBe('WORKING')
 })
 
 test('a long shell call with no result is STALLED', async () => {
@@ -36,6 +75,12 @@ test('quiet with nothing running is IDLE; recent work is WORKING', async () => {
   const a = new Agent().bash(10, 'ls')
   expect(assess(a.feed, lane(a), at(30)).state).toBe('WORKING')
   expect(assess(a.feed, lane(a), at(10 + 6 * 60)).state).toBe('IDLE')
+})
+
+test('a long think is WORKING, not IDLE, until the model has gone silent for good', async () => {
+  const a = new Agent().bash(10, 'ls').set({ stepAt: at(12) })
+  expect(assess(a.feed, lane(a), at(12 + 9 * 60))).toMatchObject({ state: 'WORKING', detail: 'thinking for 9m' })
+  expect(assess(a.feed, lane(a), at(12 + 21 * 60))).toMatchObject({ state: 'IDLE', detail: expect.stringMatching(/no reply from the model/) })
 })
 
 test("the engine's status decides finished: completed, waiting, killed", async () => {
@@ -61,6 +106,31 @@ test('the same call three times with no edit between is LOOP; an edit resets it'
   expect(codes(assess(b.feed, lane(b), at(40)))).not.toContain('LOOP')
 })
 
+test('waiting, watching and repeats that change something are not LOOP', async () => {
+  const wait = new Agent()
+  for (const s of [10, 20, 30, 40]) wait.bash(s, 'sleep 170; tasklist | grep cargo')
+  expect(codes(assess(wait.feed, lane(wait), at(50)))).not.toContain('LOOP')
+
+  const watch = new Agent()
+  for (const s of [10, 20, 30, 40]) watch.ok(s, 'Monitor', { command: 'until grep -q done log; do :; done' })
+  expect(codes(assess(watch.feed, lane(watch), at(50)))).not.toContain('LOOP')
+
+  const progress = new Agent()
+  for (const s of [10, 20, 30, 40]) progress.call(s, 'Bash', { command: 'cat run.log' }, { s: s + 1, text: `${s}% done` })
+  expect(codes(assess(progress.feed, lane(progress), at(50)))).not.toContain('LOOP')
+
+  // A picture's Read answers in its record, not in text.
+  const render = new Agent()
+  for (const s of [10, 20, 30, 40]) render.call(s, 'Read', { file_path: `${WT}/shot.png` }, { s: s + 1, text: '', result: { file: { base64: `v${s}` } } })
+  expect(codes(assess(render.feed, lane(render), at(50)))).not.toContain('LOOP')
+})
+
+test('a wrapped command and a failure that differs only in its numbers still LOOP', async () => {
+  const a = new Agent()
+  for (const s of [10, 20, 30]) a.call(s, 'Bash', { command: 'timeout 60 npm test' }, { s: s + 5, isError: true, text: `1 failed, 12 passed in ${s}.31s` })
+  expect(codes(assess(a.feed, lane(a), at(50)))).toContain('LOOP')
+})
+
 test('three failures in a row is ERRORS', async () => {
   const a = new Agent()
     .call(10, 'Bash', { command: 'a' }, { s: 11, isError: true, text: 'exit 1' })
@@ -83,6 +153,18 @@ test('an edit to the main checkout from a worktree agent is OUTSIDE, and stays l
   expect(f).toMatchObject({ severity: 'bad' })
 })
 
+test('git-ignored scratch, another worktree, and a worktree it only read are not OUTSIDE', async () => {
+  const scratch = new Agent().edit(5, `${WT}/src/parser.ts`).edit(10, 'C:/repo/.scratch/notes.py')
+  expect(codes(assess(scratch.feed, lane(scratch), at(20), undefined, { ignored: ['C:/repo/.scratch/notes.py'] }))).not.toContain('OUTSIDE')
+  expect(codes(assess(scratch.feed, lane(scratch), at(20)))).toContain('OUTSIDE')
+  const other = new Agent().edit(5, `${WT}/src/parser.ts`).edit(10, 'C:/repo/.claude/worktrees/agent-b2/src/x.ts')
+  expect(codes(assess(other.feed, lane(other), at(20)))).not.toContain('OUTSIDE')
+  const refused = new Agent().edit(5, `${WT}/src/parser.ts`).call(10, 'Write', { file_path: 'C:/repo/src/main.ts' }, { s: 11, isError: true, text: 'isolated in its worktree' })
+  expect(codes(assess(refused.feed, lane(refused), at(20)))).not.toContain('OUTSIDE')
+  const reader = new Agent().ok(5, 'Read', { file_path: `${WT}/src/parser.ts` }).edit(10, 'C:/repo/src/main.ts')
+  expect(codes(assess(reader.feed, lane(reader), at(20)))).not.toContain('OUTSIDE')
+})
+
 test('files the brief never names are OFF-BRIEF (info)', async () => {
   const a = new Agent().edit(5, `${WT}/src/parser.ts`).edit(10, `${WT}/src/other.ts`)
   const st = assess(a.feed, lane(a), at(20))
@@ -95,6 +177,13 @@ test('a big context is CTX; background runs against the brief are BG warn', asyn
   const st = assess(a.feed, lane(a), at(20))
   expect(st.flags.find(x => x.code === 'CTX')?.severity).toBe('warn')
   expect(st.flags.find(x => x.code === 'BG')?.severity).toBe('warn')
+})
+
+test("CTX goes by the model's own window when the engine gives one", async () => {
+  const big = new Agent().bash(10, 'ls').set({ ctx: 480_000, ctxMax: 1_000_000 })
+  expect(codes(assess(big.feed, lane(big), at(20)))).not.toContain('CTX')
+  const small = new Agent().bash(10, 'ls').set({ ctx: 175_000, ctxMax: 200_000 })
+  expect(assess(small.feed, lane(small), at(20)).flags.find(x => x.code === 'CTX')).toMatchObject({ severity: 'bad', detail: 'context at 175k of 200k tokens' })
 })
 
 test('editing before merging a base the lead moved is STALE-BASE; a probe at 0 behind clears it', async () => {

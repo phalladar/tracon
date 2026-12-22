@@ -12,19 +12,27 @@ export type Ev = {
   /** tool_use_id, joining a tool_use to its tool_result */
   id?: string
   summary: string
+  /** the call in plain words, no command line: "Run the parser tests", "Editing src/x.ts" */
+  label?: string
   /** what makes two calls "the same call" for LOOP; empty for edits */
   key?: string
   /** file path, forward slashes */
   path?: string
   background?: boolean
+  /** it waits or looks again on purpose (sleep, until, Monitor), so repeating it is no loop */
+  poll?: boolean
   detached?: boolean
   isError?: boolean
   rejected?: boolean
   refused?: boolean
   /** an error result's text, kept for the judge and the nudge */
   text?: string
-  /** the permission check answered "ask" for this tool_use */
+  /** the permission check answered "ask": a person, or auto mode's classifier, decides */
   asked?: boolean
+  /** the call was allowed and started, so nobody is being waited on */
+  ran?: boolean
+  /** a fingerprint of the result: LOOP counts a repeat only when it changed nothing */
+  sig?: string
   /** a final text: the step ended its turn */
   final?: boolean
 }
@@ -41,6 +49,14 @@ export type AgentFeed = {
   events: Ev[]
   /** context size of its last request, tokens */
   ctx: number
+  /** its model's context window, tokens, when the engine says */
+  ctxMax?: number
+  /** a request to the model is in flight since, epoch ms */
+  stepAt?: number
+  /** when its latest step began: a call still open from before it was lost, since a step needs every answer */
+  lastStepAt?: number
+  /** the engine's running summary of what it is doing, when it differs from the description */
+  doing?: string
   /** tool calls seen in all (events are capped) */
   calls: number
   /** the root of its worktree, when its paths show one */
@@ -57,6 +73,8 @@ export type Feed = {
   agents: Record<string, AgentFeed>
   /** epoch ms of each base-branch merge the lead ran */
   leadMerges: number[]
+  /** a permission prompt is on the person's screen right now, as the engine reports it */
+  promptUp?: boolean
 }
 
 export type Flag = { code: string; severity: Severity; detail: string }
@@ -110,8 +128,20 @@ export type Row = {
   severity: StateSeverity
   icon: string
   detail: string
+  /** what it is doing, or what is wrong, in words a person reads at a glance */
+  now: string
   flags: Flag[]
   quietS: number
+  /** since its first event */
+  runS: number
+  model: string
+  /** context, tokens; 0 before the first request */
+  ctx: number
+  ctxMax?: number
+  edits: number
+  commits: number
+  /** something is wrong and it is on the person (or the lead) to act */
+  needsYou: boolean
   /** the last thing it did, live from the engine */
   activity?: { kind: 'edit' | 'shell' | 'read' | 'other'; text: string }
   judge?: { verdict: string; doing: string; concern: string; made: number; dismissed: boolean }
@@ -129,6 +159,16 @@ export type Lane = {
   engine: 'tracon' | 'native'
   /** why the Python core isn't used, when it isn't */
   note?: string
+  /** estimated judge spend this session, and its budget; absent with the judge off */
+  judge?: { spent: number; budget: number }
+}
+
+/** What the drawing needs to know about the surfaces, kept apart from the lane so it changes rarely. */
+export type Ui = {
+  /** the pane is on screen (or a tab behind another) */
+  isPaneOpen: boolean
+  /** no terminal: draw only when something needs the person */
+  isQuiet: boolean
 }
 
 declare module 'claude-code' {
@@ -137,6 +177,10 @@ declare module 'claude-code' {
       lane: Shaped<Lane | null>
       feed: Shaped<Feed | null>
       expanded: string | null
+      doneOpen: boolean
+      ui: Ui
+      /** agent id -> the words put before its Background tasks row */
+      badges: Record<string, string>
       bandHidden: boolean
     }
   }

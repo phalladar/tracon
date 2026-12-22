@@ -1,5 +1,6 @@
-// The pane and the band. Pure drawing: register.tsx hands in the surface's
-// elements, the lane and the handlers.
+// The terminal's pane, and the band above the prompt. Pure drawing:
+// register.tsx hands in the surface's elements, the lane and the handlers. The
+// desktop app's pane is desk.tsx.
 //
 // Colours follow tracon's rule: status uses the good/warning/serious/critical
 // set and always carries an icon or label; activity kinds use the categorical
@@ -25,6 +26,7 @@ export type Handlers = {
   view: (id: string) => void
   nudge: (id: string) => void
   dismiss: (id: string) => void
+  toggleDone: () => void
 }
 
 const clip = (s: string, n: number): string => (n <= 1 ? '' : s.length <= n ? s : s.slice(0, n - 1) + '…')
@@ -45,7 +47,7 @@ function row(el: ElementTable, r: Row, isOpen: boolean, cols: number, on: Handle
         {loud.length > 0 && <Text color={FLAG_COLOR[loud.some(f => f.severity === 'bad') ? 'bad' : 'warn']}> ⚑{loud.length}</Text>}
       </Button>
       {r.detail !== '' && <Text dimColor>{'   ' + clip(r.detail, width - 3)}</Text>}
-      {r.activity && r.severity !== 'done' && (
+      {r.activity && r.severity !== 'done' && !r.detail.includes(r.activity.text) && (
         <Text color={ACTIVITY[r.activity.kind]}>{'   ' + clip(r.activity.text, width - 3)}</Text>
       )}
       {isOpen && (
@@ -96,6 +98,36 @@ export function pane(el: ElementTable, lane: Lane | null, expanded: string | nul
       </Text>
       <Text> </Text>
       {lane.rows.map(r => row(el, r, expanded === r.id, cols, on))}
+    </Box>
+  )
+}
+
+/** What is wrong with a row that needs the person, in two words: "⛔ BLOCKED", "⚑ LOOP". */
+export function problem(r: Row): string {
+  if (r.severity === 'bad') return `${r.icon} ${r.state}`
+  return `⚑ ${r.flags.find(f => f.severity === 'bad')?.code ?? r.state}`
+}
+
+/** The band outside the terminal: drawn only while an agent needs the person, so it says which and why. */
+export function alert(el: ElementTable, lane: Lane, open: () => void, hide: () => void) {
+  const { Box, Text, Button } = el
+  const need = lane.rows.filter(r => r.needsYou)
+  const r = need[0]!
+  return (
+    <Box flexDirection="row" gap="sm" alignItems="center" justifyContent="space-between">
+      <Box flexShrink={1} minWidth={0}>
+        <Text wrap="truncate-end">
+          <Text color="error" weight="semibold">
+            {problem(r)}
+          </Text>{' '}
+          {r.description}
+          {need.length > 1 ? ` and ${need.length - 1} more` : ''}
+        </Text>
+      </Box>
+      <Box gap="xs" flexShrink={0}>
+        <Button key="open" label="Open" onPress={open} />
+        <Button key="hide" label="Hide" onPress={hide} />
+      </Box>
     </Box>
   )
 }

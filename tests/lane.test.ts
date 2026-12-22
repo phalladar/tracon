@@ -1,10 +1,12 @@
 import { expect, test } from 'claude-code/testing'
 
-import type { PySnapshot } from '../types'
+import type { PyAgent, PySnapshot } from '../types'
 import { compose } from '../hooks/advice'
 import { PROMPT_VERSION, buildPrompt, due, emptyBook, JUDGE_DEFAULTS, parseReply, record, toggleDismiss } from '../hooks/judge'
-import { buildLane, summary } from '../hooks/lane'
+import { push } from '../hooks/feed'
+import { badge, buildLane, summary } from '../hooks/lane'
 import { parseSnapshot } from '../hooks/python'
+import { story } from '../hooks/story'
 import { Agent, WT, at, lane } from './build'
 
 const judgment = (verdict: 'drifting' | 'stuck' | 'on_track', made: number, calls = 5) => ({
@@ -17,19 +19,72 @@ const judgment = (verdict: 'drifting' | 'stuck' | 'on_track', made: number, call
   promptV: PROMPT_VERSION,
 })
 
-test("the Python core's row wins over the mod's own when both have the agent", async () => {
-  const a = new Agent('a1').bash(10, 'ls')
-  const py: PySnapshot = {
-    session: 's1',
-    lane: 'checkout-v2',
-    as_of: '',
-    agents: [{ id: 'a1', description: '#7 Fix the parser', state: 'BLOCKED', severity: 'bad', icon: '⛔', detail: 'awaiting approval 1m', flags: [], quiet_s: 60, judge: null, nudge: '[tracon] from python' }],
-  }
-  const l = buildLane({ feed: lane(a), py, book: emptyBook(), now: at(20) })
-  expect(l.engine).toBe('tracon')
-  expect(l.lane).toBe('checkout-v2')
-  expect(l.rows[0]).toMatchObject({ state: 'BLOCKED', source: 'tracon', nudge: '[tracon] from python' })
-  expect(l.rows[0]?.activity).toMatchObject({ kind: 'shell' })
+const snapshot = (over: Partial<PyAgent>): PySnapshot => ({
+  session: 's1',
+  lane: 'checkout-v2',
+  as_of: '',
+  agents: [{ id: 'a1', description: '#7 Fix the parser', state: 'WORKING', severity: 'ok', icon: '●', detail: '', flags: [], quiet_s: 9, judge: null, nudge: '[tracon] from python', ...over }],
+})
+
+test('the Python core stands alone for an agent the mod never heard', async () => {
+  const py = snapshot({ state: 'BLOCKED', severity: 'bad', icon: '⛔', detail: 'awaiting approval 1m' })
+  const l = buildLane({ feed: lane(), py, book: emptyBook(), now: at(20) })
+  expect(l).toMatchObject({ engine: 'tracon', lane: 'checkout-v2' })
+  expect(l.rows[0]).toMatchObject({ state: 'BLOCKED', source: 'tracon', needsYou: true, nudge: '[tracon] from python' })
+})
+
+test("the mod's own state wins where it heard the agent; the core adds what a probe finds", async () => {
+  const a = new Agent('a1').bash(10, 'sleep 5').bash(12, 'sleep 5').bash(14, 'sleep 5')
+  // A transcript reader takes the waits for a loop and the quiet for idle; the process probe's orphan is real.
+  const py = snapshot({
+    state: 'IDLE',
+    severity: 'bad',
+    flags: [
+      { code: 'LOOP', severity: 'bad', detail: '3× with no edit between: sleep 5' },
+      { code: 'BRANCH', severity: 'warn', detail: 'on main' },
+    ],
+  })
+  const row = buildLane({ feed: lane(a), py, book: emptyBook(), now: at(20) }).rows[0]!
+  expect(row).toMatchObject({ state: 'WORKING', source: 'tracon', needsYou: false })
+  expect(row.flags.map(f => f.code)).toEqual(['BRANCH'])
+  expect(row.nudge).toMatch(/is WORKING/) // the core's text said IDLE and LOOP
+
+  const orphan = buildLane({ feed: lane(a), py: snapshot({ state: 'ORPHANED', severity: 'bad' }), book: emptyBook(), now: at(20) })
+  expect(orphan.rows[0]?.state).toBe('ORPHANED')
+
+  // `engine: python` asks for the core's word, whatever the mod heard.
+  const final = buildLane({ feed: lane(a), py, isPyFinal: true, book: emptyBook(), now: at(20) }).rows[0]!
+  expect(final).toMatchObject({ state: 'IDLE', needsYou: true, nudge: '[tracon] from python' })
+  expect(final.flags.map(f => f.code)).toEqual(['LOOP', 'BRANCH'])
+})
+
+test('a row says what it does in plain words, and what is wrong when something is', async () => {
+  const say = (a: Agent, promptUp = false, s = 60) => buildLane({ feed: { ...lane(a), promptUp }, py: null, book: emptyBook(), now: at(s) }).rows[0]!.now
+  expect(say(new Agent().open(30, 'Bash', { command: 'uv run pytest -q', description: 'Run the parser tests' }).ran())).toBe('Run the parser tests')
+  expect(say(new Agent().edit(50, `${WT}/src/parser.ts`))).toBe('Editing src/parser.ts')
+  expect(say(new Agent().edit(50, `${WT}/src/parser.ts`).set({ doing: 'Rewriting the tokenizer' }))).toBe('Rewriting the tokenizer')
+  expect(say(new Agent().open(30, 'Bash', { command: 'npm publish', description: 'Publish the package' }).asked(), true)).toBe('Waiting 30s for approval: Publish the package')
+  expect(say(new Agent().bash(0, 'ls'), false, 600)).toBe('Silent 9m with nothing running')
+})
+
+test("a badge carries the state and flags worth a look, and nothing for a healthy or finished agent", async () => {
+  const badgeOf = (a: Agent, s: number) => badge(buildLane({ feed: lane(a), py: null, book: emptyBook(), now: at(s) }).rows[0]!)
+  const loop = new Agent().bash(10, 'npm test').bash(20, 'npm test').bash(30, 'npm test')
+  expect(badgeOf(loop, 40)).toBe('⚑ LOOP')
+  expect(badgeOf(loop, 800)).toBe('⏸ IDLE ⚑ LOOP')
+  expect(badgeOf(new Agent().bash(10, 'ls'), 20)).toBe('')
+  expect(badgeOf(loop.set({ status: 'completed' }), 40)).toBe('')
+})
+
+test('the story folds tool calls between what was said, and keeps the brief first', async () => {
+  const a = new Agent().bash(10, 'ls').bash(12, 'npm test', { description: 'Run tests' }).call(14, 'Read', { file_path: 'x' }, { s: 15, isError: true, text: 'no such file' }).says(20, 'Found it.')
+  push(a.feed, { t: at(25), kind: 'lead', summary: 'Mock the client.' })
+  a.edit(30, `${WT}/src/parser.ts`)
+  const { blocks, earlier } = story(a.feed)
+  expect(earlier).toBe(0)
+  expect(blocks.map(b => b.kind)).toEqual(['brief', 'calls', 'said', 'lead', 'calls'])
+  expect(blocks[1]).toMatchObject({ total: 3, tools: [['Bash', 2, 'shell'], ['Read', 1, 'read']], failed: 1, last: 'Reading x' })
+  expect(story(a.feed, 1)).toMatchObject({ earlier: 3, blocks: [{ kind: 'brief' }, { kind: 'calls', total: 1 }] })
 })
 
 test('without the Python core the mod assesses, and rows sort most urgent first', async () => {
