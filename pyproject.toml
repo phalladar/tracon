@@ -39,8 +39,9 @@ tracon = "tracon.cli:main"
 dev = ["pytest>=8"]
 
 [tool.hatch.build.targets.sdist]
-# An explicit list: keeps local files (.claude/, dist/) and the README screenshots out.
-include = ["tracon/", "tests/", "README.md", "LICENSE", "pyproject.toml"]
+# An explicit list: keeps local files (.claude/, dist/), the mod and the README screenshots out.
+# The leading / matters: without it "tests/" also matches mod/tests/.
+include = ["/tracon/", "/tests/", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [build-system]
 requires = ["hatchling"]

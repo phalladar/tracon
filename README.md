@@ -40,6 +40,9 @@ are on a collision course in the same file. Run it in a split next to your sessi
 > tracon is an independent project. It is not affiliated with, endorsed by or sponsored by
 > Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic.
 
+**Prefer it inside Claude Code?** The [tracon mod](https://github.com/phalladar/tracon/blob/main/mod/README.md) puts the same view in a pane next to
+the chat, in the terminal and in the Desktop app: see [Inside Claude Code](#inside-claude-code).
+
 ## What it catches
 
 ### Every agent on one scope
@@ -104,6 +107,19 @@ Or run it without installing: `uvx tracon`. From source:
 git clone https://github.com/phalladar/tracon && cd tracon
 uv tool install --editable .
 ```
+
+### Inside Claude Code
+
+The [mod](https://github.com/phalladar/tracon/blob/main/mod/README.md) is a Claude Code plugin that shows this session's agents in a pane beside
+the chat. It works alone, and adds tracon's process checks when `tracon` is installed too.
+
+```sh
+claude plugin install tracon --marketplace phalladar/tracon
+```
+
+In the Desktop app: + next to the prompt box, Plugins, Add marketplace with `phalladar/tracon`, then
+Add plugin. Unlike the terminal app it does hook into the session it runs in:
+see [what it touches](https://github.com/phalladar/tracon/blob/main/mod/README.md#what-it-touches).
 
 ## Use
 
@@ -334,7 +350,8 @@ the lead's key in `~/.claude/sessions/` when you press `n`, and only then.
 
 ## What it touches
 
-tracon is read-only. This is everything it does outside its own process:
+tracon is read-only. This is everything the terminal and browser app does outside its own process
+(the [mod](https://github.com/phalladar/tracon/blob/main/mod/README.md) is separate):
 
 | | |
 |---|---|
@@ -406,6 +423,9 @@ uv run tracon --once --no-judge   # quick check against your latest session
 uv run --with pillow python scripts/screenshots.py   # regenerate docs/screenshots from the demo (macOS, Chrome)
 uv run --with pillow python scripts/hero.py          # regenerate the README's split-terminal hero.gif
 ```
+
+The mod in `mod/` is TypeScript, checked with `claude plugin validate mod` and
+`claude plugin test mod`.
 
 See [CLAUDE.md](CLAUDE.md) for architecture notes and conventions.
 

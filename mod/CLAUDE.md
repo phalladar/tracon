@@ -1,10 +1,10 @@
-# tracon-mod
+# mod/
 
 tracon as a Claude Code mod (a function-hooks plugin): a live pane of this session's subagents.
-Its sibling repo `../tracon` is the Python core (TUI, web view, CLI). Read that repo's CLAUDE.md
-for the product rules; they apply here too.
+The Python core (TUI, web view, CLI) is `../tracon/`. The product rules in `../CLAUDE.md` apply
+here too. The marketplace entry is `../.claude-plugin/marketplace.json`.
 
-## Commands
+## Commands (run in `mod/`)
 
 ```sh
 claude plugin validate .     # manifest + hooks module, as the engine reads them
@@ -55,7 +55,7 @@ the repo whose `include` names the engine's `claude-code.d.ts`, `hooks`, `types`
   new trouble, and never again once the person closed it. Keep it that way.
 - Raw errors from the `tracon` command go in `/tracon`'s reply, never in the pane.
 - No writes to `~/.claude/` or a watched repo. `$.fs.write` is used only for `TRACON_MOD_DUMP`.
-- Colours and naming follow `../tracon/CLAUDE.md`. Status uses good/warning/serious/critical
+- Colours and naming follow `../CLAUDE.md`. Status uses good/warning/serious/critical
   plus an icon; activity uses edit blue / shell orange / read aqua. No "Claude" in names.
 - A new state or flag: add it to `signals.ts` (or `lane.ts` if it needs several agents) with a
   test built on `tests/build.ts`, matching the Python core where it has the same flag. BLOCKED,

@@ -2,7 +2,8 @@
 
 Air traffic control for parallel Claude Code subagents. Read-only monitor for Claude Code subagents: tails session transcripts under
 `~/.claude/projects/`, probes worktrees, and shows state/flags in a Textual TUI and a local
-web page. Python 3.12+, managed with uv.
+web page. Python 3.12+, managed with uv. `mod/` is the same monitor as a pane inside Claude Code (a
+plugin, in TypeScript); it has its own `mod/CLAUDE.md`.
 
 ## Commands
 
@@ -15,6 +16,7 @@ uv run tracon web --no-judge                    # browser view only
 uv run tracon --demo                            # made-up run; no session needed
 uv run --with pillow python scripts/screenshots.py  # regenerate docs/screenshots + replay.gif
 uv run --with pillow python scripts/hero.py         # regenerate the README hero (split terminal)
+claude plugin validate mod && claude plugin test mod   # the mod; not part of pytest or CI
 ```
 
 `tracon` on PATH is an editable `uv tool` install, so code changes apply immediately.
@@ -68,6 +70,8 @@ uv run --with pillow python scripts/hero.py         # regenerate the README hero
   presses `n` (one keypress, no preview; a toast confirms it). Never send automatically, never send to a subagent, and never read
   the `~/.claude/sessions/*.key` files (auth is optional on macOS/Linux), except the lead's key
   on Windows at the moment `n` sends, since the pipe drops unauthenticated messages.
+- `mod/hooks/{signals,lane,advice,judge}.ts` are ports of the modules here. When a rule changes,
+  check whether the port should change too; `mod/README.md` lists where they differ on purpose.
 - Keep `signals.py` pure; anything that needs several agents goes in `lane.py`.
 - A new state or flag needs a test in `tests/` built from a synthetic transcript (see the
   `Builder` in `test_signals.py` and `Lane` in `test_lane.py`), and a row in README.md.
@@ -121,4 +125,4 @@ uv run --with pillow python scripts/hero.py         # regenerate the README hero
   `--no-session-persistence`, so judging never loads a project's CLAUDE.md or hooks and
   never creates sessions that tracon would then list.
 - README images use absolute `raw.githubusercontent.com` URLs so they also render on PyPI.
-  The sdist is an explicit include list in `pyproject.toml`; keep `.claude/` and images out.
+  The sdist is an explicit include list in `pyproject.toml`; keep `.claude/`, `mod/` and images out.

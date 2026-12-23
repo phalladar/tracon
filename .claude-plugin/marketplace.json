@@ -1,5 +1,5 @@
 {
-  "name": "tracon-mod",
+  "name": "tracon",
   "description": "tracon: a live pane of a session's subagents, for Claude Code",
   "owner": {
     "name": "Josh Auriemma"
@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "tracon",
-      "source": "./"
+      "source": "./mod"
     }
   ]
 }
